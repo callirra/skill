@@ -1,0 +1,9 @@
+{
+  "model": "nano-banana-3",
+  "operation": "t2i",
+  "prompt": "A midnight ferry timetable printed on cream paper. One vermilion ferry leaves a white wake through a sea of indigo rules. Set only the title “LAST FERRY” in the upper third. Keep the lower edge clear.",
+  "parameters": {
+    "resolution": "1K",
+    "aspect_ratio": "2:3"
+  }
+}

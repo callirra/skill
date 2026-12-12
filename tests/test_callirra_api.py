@@ -1,0 +1,334 @@
+import argparse
+from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
+import io
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+import urllib.error
+
+
+HELPER = Path(__file__).resolve().parents[1] / "scripts" / "callirra_api.py"
+SPEC = importlib.util.spec_from_file_location("callirra_api", HELPER)
+api = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(api)
+
+
+class OperationTests(unittest.TestCase):
+    def submitted_media(self, kind, settings, *flags):
+        argv = ["helper", "generate-" + kind, "--input", "job.json", *flags]
+        with patch.object(api.sys, "argv", argv), \
+             patch.object(api, "read_json_file", return_value=settings), \
+             patch.object(api, "request", return_value={"job": {"id":"v","status":"queued"}}) as send, \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            api.main()
+        self.assertEqual(send.call_count, 1)
+        return send.call_args.args[2]
+
+    def test_image_flags_override_catalog_settings_in_place(self):
+        poster = api._load(HELPER.parents[1] / "examples" / "nano-poster.json")
+        sent = self.submitted_media("image", poster, "--resolution", "4K", "--aspect-ratio", "16:9")
+        self.assertEqual(sent["parameters"], {"resolution":"4K", "aspect_ratio":"16:9"})
+        self.assertNotIn("resolution", sent)
+        self.assertNotIn("aspect_ratio", sent)
+
+    def test_video_flags_override_catalog_settings_without_duplicate_fields(self):
+        clip = api._load(HELPER.parents[1] / "examples" / "seedance-ferry.json")
+        sent = self.submitted_media("video", clip, "--resolution", "1080p", "--duration", "10",
+                                    "--generate-audio", "--aspect", "9:16")
+        self.assertEqual(sent["parameters"], {"resolution":"1080p", "duration":10,
+                                               "audio":True, "aspect_ratio":"9:16"})
+        self.assertEqual(set(sent), {"model","operation","prompt","parameters"})
+
+    def test_media_flags_keep_compatible_top_level_fields_and_false_values(self):
+        sent = self.submitted_media("video", {"model":"seedance-2.5", "duration":8},
+                                    "--duration","5","--no-generate-audio")
+        self.assertEqual(sent, {"model":"seedance-2.5", "duration_seconds":5, "generate_audio":False})
+        sent = self.submitted_media("video", {"model":"kling-3.0", "parameters":{"gen_mode":"std","sound":"on"}},
+                                    "--resolution","1080p","--no-generate-audio")
+        self.assertEqual(sent, {"model":"kling-3.0", "parameters":{}, "resolution":"1080p", "generate_audio":False})
+        with self.assertRaisesRegex(SystemExit, "parameters must be a JSON object"):
+            self.submitted_media("image", {"model":"nano-banana-3", "parameters":[]}, "--resolution", "1K")
+
+    def test_new_reference_flags_replace_the_previous_source(self):
+        sent = self.submitted_media("image", {"model":"image-upscale","image_asset_ids":["old"]},
+                                    "--image-input","https://media.example/new.png")
+        self.assertEqual(sent, {"model":"image-upscale","image_input":"https://media.example/new.png"})
+        sent = self.submitted_media("video", {"model":"video-super-resolution",
+                                               "parameters":{"input_video":["https://media.example/old.mp4"]}},
+                                    "--input-videos","https://media.example/new.mp4")
+        self.assertEqual(sent["parameters"]["input_video"], ["https://media.example/new.mp4"])
+        self.assertNotIn("input_videos", sent)
+
+    def test_model_listing_and_operation_discovery(self):
+        model = {"id": "seedream-5-5", "owned_by": "callirra", "primary": "t2i",
+                 "operations": [{"key": "t2i", "params": {"resolution": {"values": ["1K"]}}}]}
+        catalog = {"object": "list", "data": [model]}
+        for flags in ([], ["--json"]):
+            with self.subTest(flags=flags), patch.object(api.sys, "argv", ["callirra_api.py", "models", *flags]), \
+                 patch.object(api, "request", return_value=catalog) as send, redirect_stdout(io.StringIO()) as output:
+                api.main()
+                send.assert_called_once_with("/v1/models")
+                if flags:
+                    self.assertEqual(json.loads(output.getvalue()), catalog)
+                else:
+                    self.assertEqual(output.getvalue(), "seedream-5-5\tcallirra\n")
+
+    def test_image_job_reads_preserve_request_filters_and_encode_job_id(self):
+        self.assertEqual(api.build_operation('images', 'list', query={'take': 10, 'skip': 2, 'request_id': 'image_request_001'}),
+                         ('GET', '/v1/images/jobs?take=10&skip=2&request_id=image_request_001', None))
+        self.assertEqual(api.build_operation('images', 'get', identifier='image/job'), ('GET', '/v1/images/jobs/image%2Fjob', None))
+        with self.assertRaises(SystemExit):
+            api.build_operation('images', 'list', query={'skip': -1})
+
+    def test_image_generation_keeps_stable_key_in_header(self):
+        args = ['callirra_api.py', 'generate-image', '--model', 'nano-banana-2-1', '--prompt', 'A book', '--request-id', 'image_request_001']
+        with patch.object(api.sys, 'argv', args), patch.object(api, 'request', return_value={}) as send, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            api.main()
+        self.assertEqual(send.call_args.args, ('/v1/images/generations', 'POST', {'model': 'nano-banana-2-1', 'prompt': 'A book'}))
+        self.assertEqual(send.call_args.kwargs['headers'], {'Idempotency-Key': 'image_request_001'})
+
+    def test_image_recovery_cli_uses_authenticated_get_and_exact_encoded_ids(self):
+        operations = [
+            (['images', 'list', '--query', 'filters.json'],
+             {'take': 10, 'skip': 2, 'status': 'running', 'model': 'nano-banana-2-1', 'request_id': 'owner/request?one&two'},
+             '/v1/images/jobs?take=10&skip=2&status=running&model=nano-banana-2-1&request_id=owner%2Frequest%3Fone%26two'),
+            (['images', 'get', '--id', 'image/job'], {}, '/v1/images/jobs/image%2Fjob'),
+        ]
+        for command, filters, expected_path in operations:
+            with self.subTest(command=command), \
+                 patch.object(api.sys, 'argv', ['callirra_api.py', *command]), \
+                 patch.object(api, 'read_json_file', side_effect=lambda filename: filters if filename == 'filters.json' else {}), \
+                 patch.object(api, 'load_key', return_value='sk-cal-fixture'), \
+                 patch.object(api.urllib.request, 'urlopen') as send, redirect_stdout(io.StringIO()):
+                send.return_value.__enter__.return_value.read.return_value = b'{"jobs":[],"total":0}'
+                api.main()
+                sent = send.call_args.args[0]
+                self.assertEqual(sent.full_url, api.API_BASE + expected_path)
+                self.assertEqual(sent.get_method(), 'GET')
+                self.assertIsNone(sent.data)
+                self.assertEqual(sent.get_header('Authorization'), 'Bearer sk-cal-fixture')
+                self.assertIsNone(sent.get_header('Idempotency-key'))
+                self.assertEqual(send.call_count, 1)
+
+    def test_image_replay_error_exposes_existing_job_and_preserves_auth_header(self):
+        recovery = {'code': 'image_request_exists', 'message': 'Already accepted', 'request_id': 'durable-owner-request', 'job_id': 'image-job', 'status_url': '/v1/images/jobs/image-job'}
+        error = urllib.error.HTTPError('https://api.callirra.com', 409, 'Conflict', {}, io.BytesIO(json.dumps({'error': recovery}).encode()))
+        with patch.object(api, 'load_key', return_value='sk-cal-fixture'), patch.object(api.urllib.request, 'urlopen', side_effect=error) as send:
+            with self.assertRaises(SystemExit) as caught:
+                api.request('/v1/images/generations', 'POST', {}, headers={'Idempotency-Key': 'image_request_001'})
+        self.assertIn('[image_request_exists]', str(caught.exception))
+        request = send.call_args.args[0]
+        self.assertEqual(request.get_header('Authorization'), 'Bearer sk-cal-fixture')
+        self.assertEqual(request.get_header('Idempotency-key'), 'image_request_001')
+        self.assertIn('image-job', str(caught.exception))
+        self.assertIn('durable-owner-request', str(caught.exception))
+        self.assertNotIn('sk-cal-fixture', str(caught.exception))
+        self.assertEqual(send.call_count, 1)
+
+    def test_prompt_free_video_enhancement_quote(self):
+        body = {'model':'video-super-resolution','operation':'vsr','parameters':{'input_video':['https://example.com/v.mp4'],'fps':'24'}}
+        self.assertEqual(api.build_operation('videos','quote',body=body), ('POST','/v1/videos/quote',body))
+
+    def test_image_json_input_preserves_controls_for_models_without_a_prompt(self):
+        fields = dict(model=None, prompt=None, size=None, n=None, reference=None, image_input=None,
+                      google_search=False, input="image.json", out=None)
+        settings = {"model": "image-remove-bg", "operation": "image-remove-bg",
+                    "image_input": "https://media.example/owned.png"}
+        with patch.object(api, "read_json_file", return_value=settings), patch.object(api, "request", return_value={}) as send, redirect_stdout(io.StringIO()):
+            api.run_generate_image(argparse.Namespace(**fields))
+        self.assertEqual(send.call_args.args, ("/v1/images/generations", "POST", settings))
+
+    def test_video_json_input_preserves_operation_and_false_controls(self):
+        fields = dict(model=None, prompt=None, duration=None, resolution=None, mode=None, aspect=None,
+                      generate_audio=None, frame_image=None, input_reference=None, input_images=None, input_videos=None,
+                      audio_input=None, seed=None, seedance_mode=None, kling_mode=None, kling_orientation=None,
+                      background_source=None, output_format=None, audio_setting=None, return_last_frame=None,
+                      camera_fixed=None, input="video.json", wait=False, out=None)
+        settings = {"model": "minimax-h3", "prompt": "A cinematic scene", "mode": "image_to_video", "resolution": "768P",
+                    "operation": "f2v", "frame_images": ["https://media.example/first.png", "https://media.example/last.png"],
+                    "duration_seconds": 15, "generate_audio": False, "camera_fixed": False}
+        with patch.object(api, "read_json_file", return_value=settings), patch.object(api, "request", return_value={"job": {"id": "v1", "status": "queued"}}) as send, redirect_stdout(io.StringIO()):
+            api.run_generate_video(argparse.Namespace(**fields))
+        self.assertEqual(send.call_args.args, ("/v1/videos", "POST", settings))
+
+    def test_polish_recovery_and_removed_namespaces(self):
+        method, path, body = api.build_operation("polish", "create", body={"requestId":"polish_001"})
+        self.assertEqual((method, path, body["requestId"]), ("POST", "/v1/polish", "polish_001"))
+        self.assertEqual(api.wait_target("polish", "create", {"run":{"id":"r/1"}}), ("/v1/polish/runs/r%2F1", "run"))
+        for namespace in ["chat", "assistant", "legacy-chat", "audio"]:
+            with self.assertRaises(SystemExit):
+                api.build_operation(namespace, "send", identifier="session", body={})
+
+    def test_retired_generation_controls_do_not_reach_paid_operations(self):
+        self.assertNotIn("audio", api.OPERATIONS)
+        for field in ["background", "layer_size", "mask_url", "markup", "image_variant", "complexity"]:
+            with self.assertRaises(SystemExit):
+                api.build_operation("images", "quote", body={"model": "gpt-image-2-6", field: "unused"})
+        for fmt in ["svg", "gif"]:
+            with self.assertRaises(SystemExit):
+                api.check_media_fields("images", {"model": "gpt-image-2-6", "output_format": fmt})
+        with self.assertRaises(SystemExit):
+            api.check_media_fields("videos", {"model": "seedance-2.5", "nsfw_checker": False})
+        api.check_media_fields("videos", {"generate_audio": True, "audio_input": ["https://example.org/ref.wav"]})
+
+
+    def test_invalid_ids_and_conflicting_retry_ids_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            api.build_operation("assistant", "chat", body={})
+        with self.assertRaises(SystemExit):
+            api.build_operation("polish", "create", body={"requestId": "original_001"}, request_id="different_001")
+        with self.assertRaises(SystemExit):
+            api.build_operation("workflow", "unknown")
+
+    def test_asset_query_limits_and_encoding(self):
+        method, path, body = api.build_operation("assets", "list", query={"take": 200, "q": "a & b", "favorite": True})
+        self.assertEqual(method, "GET")
+        self.assertIn("q=a+%26+b", path)
+        self.assertIn("favorite=true", path)
+        self.assertIsNone(body)
+        for value in (0, 201, True):
+            with self.assertRaises(SystemExit):
+                api.build_operation("assets", "list", query={"take": value})
+
+    def test_pending_billing_returns_state_for_follow_up(self):
+        for status in ("receipt_pending", "awaiting_payment"):
+            state = {"run": {"id": "run1", "status": "generated", "billingStatus": status}}
+            with patch.object(api, "request", return_value=state) as get:
+                self.assertEqual(api.wait_for_result("/v1/polish/runs/run1", "run"), state)
+                self.assertEqual(get.call_count, 1)
+
+    def test_offline_models_and_every_operation_survive_quote_and_submission(self):
+        catalog = api._load(api.RECIPES_PATH.with_name("models.json"))["data"]
+        self.assertEqual(len({m["id"] for m in catalog}), len(catalog))
+        for model in catalog:
+            kind = model.get("toolMedia", model["category"])
+            for op in model["operations"]:
+                with self.subTest(model=model["id"], operation=op["key"]):
+                    body = {"model": model["id"], "operation": op["key"],
+                            "parameters": {k:v["default"] for k,v in op["params"].items() if "default" in v}}
+                    if op["promptRequired"]:
+                        body["prompt"] = "An origami lighthouse on a lake"
+                    for key, spec in op["params"].items():
+                        if spec["type"] == "urls" and spec.get("required"):
+                            body["parameters"][key] = ["https://example.com/owned"]
+                    original = json.loads(json.dumps(body))
+                    self.assertEqual(api.build_operation(kind+"s", "quote", body=body)[2], original)
+                    with patch.object(api.sys, "argv", ["helper", "generate-"+kind, "--input", "job.json"]),                             patch.object(api, "read_json_file", return_value=body),                             patch.object(api, "request", return_value={"job": {"id":"v","status":"queued"}}) as send,                             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                        api.main()
+                        self.assertEqual(send.call_args.args[2], original)
+
+    def test_select_one_offline_operation(self):
+        with patch.object(api, "request", side_effect=AssertionError()), redirect_stdout(io.StringIO()) as out:
+            api.run_models(offline=True, model_id="nano-banana-3", operation="i2i")
+        self.assertEqual(json.loads(out.getvalue())["inputBounds"]["maxImages"], 7)
+
+    def test_existing_video_is_not_resubmitted(self):
+        state = {"job": {"id":"v", "status":"submission_unknown"}}
+        with patch.object(api,"request", return_value=state) as send, redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as stopped:
+                api.run_task("a/b", wait=True)
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertEqual(send.call_args.args, ("/v1/videos/a%2Fb",))
+            self.assertEqual(send.call_count, 1)
+
+    def test_refresh_and_compose(self):
+        with patch.object(api,"request", return_value={}) as send, redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                api.compose_storyboard(["a", "a"])
+            with self.assertRaises(SystemExit):
+                api.refresh_references(["bad,id"])
+            send.assert_not_called()
+            api.refresh_references(["a","b"])
+            send.assert_called_with("/v1/media/references/batch?ids=a%2Cb")
+            api.compose_storyboard(["a", "b"])
+            send.assert_called_with("/v1/templates/storyboard/compose", "POST", {"jobIds":["a", "b"]}, timeout=660)
+
+    def test_polling_timeout_does_not_resubmit_and_bounds_request_time(self):
+        clock = [100.0]
+
+        def pause(seconds):
+            clock[0] += seconds
+
+        with patch.object(api.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(api.time, "sleep", side_effect=pause), \
+             patch.object(api, "request", return_value={"job": {"status": "running"}}) as get:
+            with self.assertRaisesRegex(SystemExit, "Existing task remains available"):
+                api.wait_for_result("/v1/polish/runs/job1", "run", timeout_seconds=1, interval_seconds=3)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(get.call_args.kwargs["timeout"], 1)
+
+    def test_invalid_wait_settings_do_not_make_requests(self):
+        with patch.object(api, "request") as get:
+            for timeout in (0, -1, float("nan"), 3601):
+                with self.assertRaises(SystemExit):
+                    api.wait_for_result("/v1/polish/runs/a", "run", timeout_seconds=timeout)
+            with self.assertRaises(SystemExit):
+                api.wait_for_result("/v1/polish/runs/a", "run", interval_seconds=0)
+        get.assert_not_called()
+
+    def test_invalid_wait_is_rejected_before_paid_submission(self):
+        args = argparse.Namespace(command="polish", action="create", input=None, query=None,
+                                  take=None, cursor=None, before=None, id=None, request_id="polish_request_001",
+                                  wait=True, timeout_seconds=0, interval_seconds=3)
+        with patch.object(api, "request") as send:
+            with self.assertRaises(SystemExit):
+                api.run_operation(args)
+        send.assert_not_called()
+
+    def test_post_transport_error_is_redacted_and_never_retried(self):
+        secret = "sk-cal-test_secret_key"
+        with patch.object(api, "load_key", return_value=secret), \
+             patch.object(api.urllib.request, "urlopen", side_effect=urllib.error.URLError(secret)) as send:
+            with self.assertRaises(SystemExit) as error:
+                api.request("/v1/polish", "POST", {"requestId": "polish_request_001"})
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args[0].get_method(), "POST")
+        self.assertNotIn(secret, str(error.exception))
+        self.assertIn("[REDACTED]", str(error.exception))
+
+    def test_http_error_redacts_server_echo_of_key(self):
+        secret = "sk-cal-server_echo_key"
+        error = urllib.error.HTTPError("https://api.callirra.com", 500, "failed", {},
+                                      io.BytesIO(json.dumps({"error": {"message": secret}}).encode()))
+        with patch.object(api, "load_key", return_value=secret), \
+             patch.object(api.urllib.request, "urlopen", side_effect=error) as send:
+            with self.assertRaises(SystemExit) as caught:
+                api.request("/v1/polish", "POST", {})
+        self.assertEqual(send.call_count, 1)
+        self.assertNotIn(secret, str(caught.exception))
+
+    def test_modern_result_preserves_endpoint_units(self):
+        args = argparse.Namespace(command="images", action="get", input=None, query=None,
+                                  take=None, cursor=None, before=None, id="job1", request_id=None,
+                                  wait=False, timeout_seconds=900, interval_seconds=3)
+        result = {"job": {"id": "job1", "creditsConsumed": 0.01}}
+        out = io.StringIO()
+        with patch.object(api, "request", return_value=result), redirect_stdout(out):
+            api.run_operation(args)
+        self.assertEqual(json.loads(out.getvalue()), result)
+
+    def test_recovery_id_is_printed_before_submission(self):
+        args = argparse.Namespace(command="workflow", action="run", input=None, query=None,
+                                  take=None, cursor=None, before=None, id="project1", request_id="workflow_request_001",
+                                  wait=False, timeout_seconds=900, interval_seconds=3)
+        err, out = io.StringIO(), io.StringIO()
+
+        def submit(*unused, **kwargs):
+            self.assertIn("workflow_request_001", err.getvalue())
+            return {"run": {"id": "run1", "status": "queued"}}
+
+        with patch.object(api, "request", side_effect=submit), redirect_stderr(err), redirect_stdout(out):
+            api.run_operation(args)
+
+    def test_offline_resources_need_no_key(self):
+        with patch.object(api, "load_key", side_effect=AssertionError("Offline access requested a key")), \
+             redirect_stdout(io.StringIO()):
+            api.run_recipes(argparse.Namespace(category=None, scene=None, limit=1))
+            api.run_scenes(argparse.Namespace(slug=None))
+            api.run_creative(argparse.Namespace(full=False))
+
+
+if __name__ == "__main__":
+    unittest.main()

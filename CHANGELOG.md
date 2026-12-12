@@ -1,0 +1,27 @@
+# Changelog
+
+## 1.5.0
+
+- Add the 70-entry offline model index, single-operation lookup and current Seedance recipe quotes.
+- Add video history, resume and download, storyboard assembly, model-aware uploads and signed link refresh.
+- Preserve explicit false controls, report pending settlement and recover image request IDs.
+- Add a hidden-input API key prompt and a Nano Banana 3 to Seedance workflow.
+
+## 1.4.0
+
+- Add `models --json` for operation discovery and include public error codes in request and upload failures.
+- Align image and video controls with the live operation catalog. Preserve video sound, audio references, workflow media processing and prompt polish.
+- Remove standalone audio job commands and unsupported image controls.
+
+## 1.3.0
+
+Image and video operations, whole-credit job quotes, and prompt-free image and video tools.
+
+## 1.2.1
+
+- Video discovery and worked scenes use the four current Seedance 2.x model IDs. The six bundled scenes now link to their original atlas prompts and quote the corresponding configuration.
+
+## 1.2.0
+
+- Media generation, asset management, Constellation and dedicated prompt polishing.
+- Media polishing uses /v1/polish with stable task IDs, pricing and recovery.

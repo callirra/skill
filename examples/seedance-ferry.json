@@ -1,0 +1,11 @@
+{
+  "model": "seedance-2.5",
+  "operation": "t2v",
+  "prompt": "Locked overhead shot of a cream paper ferry timetable. A tiny vermilion ferry slips out from the margin, parting indigo lines into a white wake. Hold on the final frame for one second.",
+  "parameters": {
+    "resolution": "720p",
+    "aspect_ratio": "16:9",
+    "duration": 5,
+    "audio": false
+  }
+}
