@@ -65,6 +65,8 @@ python3 scripts/callirra_api.py workflow run --id <项目ID> --input accepted-ru
 
 星图工作流要求有效订阅。润色按固定报价使用积分，并可优先使用订阅每日专用额度。使用 `models` 查看模型 ID，使用 `models --json` 查看操作参数。费用以 `images quote` 或 `videos quote` 返回的 `credits` 为准。余额、用量和视频预留额度均以积分显示。请求字段、筛选、状态与恢复方式见接口参考。
 
+`429 concurrency_limit` 表示当前可用的并发名额不足，等已有任务完成后再提交。此时可能没有预计等待时间。`429 rate_limit_exceeded` 表示请求过密，请降低请求频率，并遵守返回的 `retry_after`（如有）。助手不会自动重投付费请求。更多处理方式见[错误说明](references/callirra-api-reference.md#request-errors)。
+
 付费请求只提交一次。超时后保留请求 ID 和任务 ID，使用 `--wait` 在限定时间内查询原任务。润色和 AI 规划提供草稿，生成图片或视频需要单独提交。
 
 ## 离线创意资料

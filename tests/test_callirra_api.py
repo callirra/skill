@@ -286,7 +286,91 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(send.call_count, 1)
         self.assertEqual(send.call_args.args[0].get_method(), "POST")
         self.assertNotIn(secret, str(error.exception))
-        self.assertIn("[REDACTED]", str(error.exception))
+        self.assertIn("Check the existing task", str(error.exception))
+
+    def test_distinct_public_failures_never_repeat_paid_posts(self):
+        for code, status, hint in (
+            ("concurrency_limit", 429, "Wait for a job to finish"),
+            ("rate_limit_exceeded", 429, "Too many requests"),
+            ("moderation_unavailable", 503, "content check could not finish"),
+            ("billing_sync_unavailable", 503, "balance could not be verified"),
+        ):
+            headers = {"Retry-After": "7"} if code == "rate_limit_exceeded" else {}
+            detail = {"code": code, "active": 2, "limit": 2, "message": "private text", "param": "private",
+                      "failure_subject": "private", "failure_reason": "private", "request_id": "task-1",
+                      "status_url": "https://private.invalid", "debug": "private"}
+            error = urllib.error.HTTPError(api.API_BASE, status, "private", headers,
+                                           io.BytesIO(json.dumps({"error": detail}).encode()))
+            with self.subTest(code=code), patch.object(api, "load_key", return_value="sk-cal-fixture"), \
+                 patch.object(api.urllib.request, "urlopen", side_effect=error) as send:
+                with self.assertRaises(SystemExit) as caught:
+                    api.request("/v1/videos", "POST", {})
+                self.assertEqual(send.call_count, 1)
+                text = str(caught.exception)
+                self.assertIn(f"[{code}]", text)
+                self.assertIn(hint, text)
+                self.assertNotIn("private", text)
+                expected = {"request_id": "task-1"}
+                if code == "concurrency_limit":
+                    expected.update(active=2, limit=2)
+                    self.assertNotIn("Retry-After", text)
+                if code == "rate_limit_exceeded":
+                    expected["retry_after"] = "7"
+                self.assertEqual(json.loads(text.split(" Recovery: ")[1]), expected)
+
+    def test_optional_counts_and_unknown_errors_are_safe(self):
+        for active, limit, required in ((-1, 0, 1), (1.2, "4", False), (True, 2**53, 2**53)):
+            error = {"code": "concurrency_limit", "active": active, "limit": limit, "required": required}
+            text = api.api_error_message({"error": error}, 429)
+            self.assertIn("Wait for a job", text)
+            self.assertNotIn("Recovery", text)
+        for required, hint in ((2, "Wait for enough jobs"), (4, "Reduce the number of shots")):
+            error = {"code": "concurrency_limit", "active": 2, "limit": 3, "required": required}
+            text = api.api_error_message({"error": error}, 429)
+            self.assertIn(hint, text)
+            self.assertIn(f'"required": {required}', text)
+        for code in ("private_error", ["private"], None):
+            error = {"code": code, "request_id": "sk-cal-secret", "message": "private text", "job_id": "../private"}
+            text = api.api_error_message({"error": error}, 500, {"Retry-After": "private"})
+            self.assertIn("Check recent tasks", text)
+            self.assertNotRegex(text, "private|secret|Recovery")
+
+    def test_malformed_response_does_not_echo_http_diagnostics(self):
+        date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        error = urllib.error.HTTPError(api.API_BASE, 502, "private", {"X-Request-Id": "task-2", "Retry-After": date},
+                                       io.BytesIO(b"<html>private</html>"))
+        with patch.object(api, "load_key", return_value="sk-cal-fixture"), \
+             patch.object(api.urllib.request, "urlopen", side_effect=error) as send:
+            with self.assertRaises(SystemExit) as caught:
+                api.request("/v1/videos", "POST", {})
+        self.assertEqual(send.call_count, 1)
+        self.assertNotIn("private", str(caught.exception))
+        self.assertIn("task-2", str(caught.exception))
+        self.assertIn(date, str(caught.exception))
+
+    def test_upload_and_status_lookups_do_not_echo_free_form_messages(self):
+        with patch.object(api, "load_key", return_value="sk-cal-fixture"), \
+             patch.object(api.http.client, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 429
+            response.headers = {"retry-after": "7"}
+            response.read.return_value = b'{"error":{"code":"rate_limit_exceeded","message":"private"}}'
+            with self.assertRaises(SystemExit) as caught:
+                api.multipart_upload("/v1/media/references/upload", HELPER)
+            self.assertIn('"retry_after": "7"', str(caught.exception))
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(connect.return_value.putrequest.call_count, 1)
+        with patch.object(api, "load_key", return_value="sk-cal-fixture"), \
+             patch.object(api.urllib.request, "urlopen") as send:
+            send.return_value.__enter__.return_value.read.return_value = json.dumps({"job": {
+                "status": "failed", "error_code": "moderation_unavailable", "error_message": "private text",
+                "failure_reason": "private", "failure_subject": "private",
+            }}).encode()
+            job = api.wait_for_result("/v1/videos/v", "job")["job"]
+            self.assertEqual(job["status"], "failed")
+            self.assertIn("content check", job["error_message"])
+            self.assertNotIn("private", json.dumps(job))
+            self.assertEqual(send.call_count, 1)
 
     def test_http_error_redacts_server_echo_of_key(self):
         secret = "sk-cal-server_echo_key"

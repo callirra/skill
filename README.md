@@ -65,6 +65,8 @@ python3 scripts/callirra_api.py workflow run --id <project-id> --input accepted-
 
 Constellation requires an active subscription. Polish has its own fixed prices and subscriber daily allowance. Use `models` for a short list of IDs and `models --json` for operation settings. Read `credits` from `images quote` or `videos quote`. The helper displays balances, usage and video reservations in credits. See the reference for payloads, filters, actions, recovery and billing states.
 
+For `429 concurrency_limit`, wait for running jobs to finish before submitting again. A retry time may be absent. For `429 rate_limit_exceeded`, slow down requests and honor `retry_after` when supplied. The helper never automatically repeats a paid request. See the [error guide](references/callirra-api-reference.md#request-errors) for recovery steps.
+
 Each paid request is submitted once. Preserve its request ID and task ID after a timeout; `--wait` follows the same task with bounded GET polling. AI polish and plans return drafts; media generation remains a separate action.
 
 ## Offline creative resources

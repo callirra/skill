@@ -37,6 +37,8 @@ Use the requested creative direction, owned references and approved spending. Qu
 
 Paid submissions are sent once. Preserve the helper's printed `requestId` or `request_id` and the returned task/run ID. After a timeout or uncertain response, query the same task or recover it by its stable ID before considering a new submission. `--wait` performs bounded GET polling; an elapsed wait leaves the original task running. `generated` with `receipt_pending` means the answer exists and billing is pending. `awaiting_payment`, `blocked` or `partial` requires the indicated action and is reported distinctly from completed work.
 
+Never automatically repeat a paid submission. For `429 concurrency_limit`, wait until enough active jobs finish. Reduce the batch if `required` exceeds `limit`. A retry time may be absent. For `429 rate_limit_exceeded`, slow down requests and respect `retry_after` if available. `moderation_unavailable` means the content check could not finish. `billing_sync_unavailable` means the credit balance could not be verified. Check existing tasks before trying again later.
+
 Report the actual terminal state, credit charge when settled, and delivered file or usable output URL. Assets remain owner-scoped; use upload `assetId` for references and workflow inputs. Download signed outputs while accessible, or request a fresh owned asset view. Keep keys in environment/configuration and redact them from errors and shared output.
 
 ## Offline resources

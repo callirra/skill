@@ -48,7 +48,7 @@ Paid actions accept a stable request ID from the input file or `--request-id`. I
 
 ## Request errors
 
-The helper prints the HTTP status and public `error.code` when available. Keep the returned `request_id` for support. A failed image job uses `errorCode` and a failed video job uses `error_code`.
+The helper prints the HTTP status, a local message and public `error.code` when available. Keep the returned `request_id` for support. A failed image job uses `errorCode` and a failed video job uses `error_code`. Never automatically repeat a paid submission.
 
 | Code | Next step |
 | --- | --- |
@@ -56,8 +56,14 @@ The helper prints the HTTP status and public `error.code` when available. Keep t
 | `prompt_rejected`, `content_policy` | Review the prompt or references before another attempt. |
 | `invalid_api_key`, `model_gated`, `model_not_found` | Check the key, access and current model list. |
 | `insufficient_quota` | Compare `balance` with a fresh quote. |
-| `rate_limit_exceeded`, `media_capacity_exceeded` | Wait for capacity. |
-| `upstream_error`, `moderation_unavailable`, `billing_sync_unavailable`, `assistant.unavailable`, `internal_error` | Check for an existing task before trying again. |
+| `concurrency_limit` | Wait for running jobs to finish before submitting again. `Retry-After` may be absent. |
+| `rate_limit_exceeded` | Slow down requests. Honor `retry_after` when provided. |
+| `media_capacity_exceeded` | Generation is temporarily busy. Check again later. |
+| `moderation_unavailable` | The content check could not finish. Check existing tasks and try again later. |
+| `billing_sync_unavailable` | Your credit balance could not be verified. Check existing tasks and your balance before trying again later. |
+| `upstream_error`, `assistant.unavailable`, `internal_error` | Check for an existing task before trying again. |
+
+For `429 concurrency_limit`, optional integers `active` and `limit` show occupied generation slots and your account limit. A batch can include `required` for the number of slots it needs. If `required` exceeds `limit`, reduce the number of shots. Otherwise wait until enough jobs finish.
 
 ## Media prompt polish
 

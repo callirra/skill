@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1
+
+- Explain generation concurrency, request rate limits and temporary check failures separately. Preserve safe recovery fields and optional counts without repeating submissions.
+
 ## 1.5.0
 
 - Add the 70-entry offline model index, single-operation lookup and current Seedance recipe quotes.

@@ -17,6 +17,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
 import uuid
 from urllib.parse import quote, urlencode, urlsplit
@@ -25,7 +26,12 @@ API_BASE = os.environ.get("CALLIRRA_API_BASE", "https://api.callirra.com").rstri
 KEY_PREFIX = "sk-cal-"
 CONFIG_FILE = Path.home() / ".config" / "callirra" / "api_key"
 
-USER_AGENT = os.environ.get("CALLIRRA_USER_AGENT", "callirra-skill/1.5.0 (+https://callirra.com/skill)")
+USER_AGENT = os.environ.get("CALLIRRA_USER_AGENT", "callirra-skill/1.5.1 (+https://callirra.com/skill)")
+ERRORS = json.loads((Path(__file__).resolve().parents[1] / "references" / "public-errors.json").read_text(encoding="utf-8"))
+MESSAGES = dict(ERRORS["messages"])
+for prefix in ("constellation.", "stories."):
+    MESSAGES.update({prefix + code: text for code, text in ERRORS["project"].items()})
+TASK_CODES = MESSAGES.keys() | ERRORS["reasons"].keys() | ERRORS["project"].keys() | set(ERRORS["taskCodes"])
 
 
 def save_key(key: str) -> Path:
@@ -82,17 +88,118 @@ def redact_secrets(value: object, key: str | None = None) -> str:
     return re.sub(r"sk-cal-[A-Za-z0-9_-]+", "[REDACTED]", message)
 
 
-def api_error_message(payload: object, status: int) -> str:
+def public_id(value: object) -> str | None:
+    if not isinstance(value, str) or value in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value):
+        return None
+    if re.search(r"sk-cal-|(?:^|[^a-z0-9])sk-|bearer|secret|provider|upstream|supplier|\.(?:com|org|net|io|dev|internal|invalid)$", value, re.I):
+        return None
+    return value
+
+
+def retry_header(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"[0-9]{1,16}", value) and int(value) <= 2**53 - 1:
+        return value
+    try:
+        if len(value) == 29 and format_datetime(parsedate_to_datetime(value), usegmt=True) == value:
+            return value
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def public_message(code: str | None, reason: str | None) -> str:
+    if code in ("upstream_error", "content_policy") and reason and reason != "unknown":
+        return ERRORS["reasons"].get(reason, MESSAGES["internal_error"])
+    return MESSAGES.get(code, MESSAGES["internal_error"])
+
+
+def clean_task_errors(result: dict, path: str) -> None:
+    """A successful status lookup can still describe a failed job."""
+    def clean(task):
+        if not isinstance(task, dict):
+            return
+        for code, message, reason, subject in (
+            ("error_code", "error_message", "failure_reason", "failure_subject"),
+            ("errorCode", "errorMessage", "failureReason", "failureSubject"),
+        ):
+            if task.get(code) is not None and (not isinstance(task[code], str) or task[code] not in TASK_CODES):
+                task[code] = "internal_error"
+            if task.get(reason) is not None and (not isinstance(task[reason], str) or task[reason] not in ERRORS["reasons"]):
+                task[reason] = None
+            if task.get(subject) is not None and task[subject] not in ERRORS["subjects"]:
+                task[subject] = None
+            if task.get(message) is not None:
+                task[message] = public_message(task.get(code), task.get(reason))
+        if isinstance(task.get("steps"), list):
+            for step in task["steps"]:
+                clean(step)
+
+    clean(result.get("job"))
+    clean(result.get("run"))
+    for tasks in (result.get("jobs"), result.get("runs"), path.partition("?")[0] == "/v1/videos" and result.get("data")):
+        if isinstance(tasks, list):
+            for item in tasks:
+                clean(item)
+
+
+def api_error_message(payload: object, status: int, headers=None) -> str:
+    """Only local messages and validated public fields may reach the terminal."""
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
-        return f"HTTP {status}"
-    message = error.get("message") or f"HTTP {status}"
+        error = {}
+    headers = headers or {}
     code = error.get("code")
-    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_.]{0,79}", code):
+    if not isinstance(code, str) or code not in MESSAGES:
+        code = None
+    recovery = {}
+    error_type = "rate_limit_error" if status == 429 else "server_error" if status >= 500 else "invalid_request_error"
+    if error.get("type") == error_type:
+        recovery["type"] = error_type
+    for name, options in (("param", ERRORS["fields"]), ("failure_reason", ERRORS["reasons"]),
+                          ("failure_subject", ERRORS["subjects"])):
+        if isinstance(error.get(name), str) and error[name] in options:
+            recovery[name] = error[name]
+    request_id = public_id(error.get("request_id")) or public_id(headers.get("x-request-id") or headers.get("X-Request-Id"))
+    if request_id:
+        recovery["request_id"] = request_id
+    job_id = public_id(error.get("job_id"))
+    if job_id:
+        recovery["job_id"] = job_id
+        if error.get("status_url") == "/v1/images/jobs/" + quote(job_id, safe=""):
+            recovery["status_url"] = error["status_url"]
+    retry = retry_header(headers.get("retry-after") or headers.get("Retry-After"))
+    if retry:
+        recovery["retry_after"] = retry
+    concurrent = status == 429 and (code == "concurrency_limit" or
+                                    (code == "rate_limit_exceeded" and recovery.get("param") == "concurrency"))
+    if concurrent:
+        for name, minimum in (("active", 0), ("limit", 1), ("required", 2)):
+            value = error.get(name)
+            if type(value) is int and minimum <= value <= 2**53 - 1:
+                recovery[name] = value
+    message = public_message("concurrency_limit" if concurrent else code, recovery.get("failure_reason"))
+    if "active" in recovery and "limit" in recovery:
+        active, limit = recovery["active"], recovery["limit"]
+        if "required" in recovery:
+            required = recovery["required"]
+            action = "Reduce the number of shots." if required > limit else "Wait for enough jobs to finish."
+            message = f"This request needs {required} slots. {active} of {limit} are in use. {action}"
+        else:
+            message = f"Generation concurrency limit reached ({active}/{limit}). Wait for a job to finish before submitting again."
+    if code:
         message = f"[{code}] {message}"
-    recovery = {name: error[name] for name in ("request_id", "job_id", "status_url", "param", "failure_reason", "failure_subject")
-                if isinstance(error.get(name), str)}
-    return f"{message} Recovery: {json.dumps(recovery)}" if recovery else str(message)
+    return f"{message} Recovery: {json.dumps(recovery)}" if recovery else message
+
+
+def http_failure(error: urllib.error.HTTPError, api_key: str) -> SystemExit:
+    try:
+        payload = json.loads(error.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        payload = None
+    message = api_error_message(payload, error.code, error.headers)
+    return SystemExit(redact_secrets(f"Error {error.code}: {message}", api_key))
 
 
 def request(path: str, method: str = "GET", body: dict | None = None, key: str | None = None, timeout: float = 120,
@@ -123,19 +230,16 @@ def request(path: str, method: str = "GET", body: dict | None = None, key: str |
             result = json.loads(payload) if payload else {}
             if not isinstance(result, dict):
                 raise SystemExit("Unexpected API response. Check the task before resubmitting.")
+            clean_task_errors(result, path)
             if path == "/v1/images/generations":
-                request_id = res.headers.get("x-request-id")
-                if isinstance(request_id, str) and request_id:
+                request_id = public_id(res.headers.get("x-request-id"))
+                if request_id:
                     result.setdefault("request_id", request_id)
             return result
     except urllib.error.HTTPError as err:
-        try:
-            message = api_error_message(json.loads(err.read().decode("utf-8")), err.code)
-        except Exception:
-            message = str(err)
-        raise SystemExit(redact_secrets(f"Error {err.code}: {message}", api_key))
-    except (OSError, ValueError) as err:
-        raise SystemExit(redact_secrets(f"Request failed: {err}. Recover the existing task by its request ID before submitting again.", api_key))
+        raise http_failure(err, api_key) from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise SystemExit("Request interrupted. Check the existing task by its request ID before submitting again.") from None
 
 
 def multipart_upload(path: str, file_path: Path, content_type: str | None = None, space: str | None = None, key: str | None = None, collection_id: str | None = None, model: str | None = None) -> dict:
@@ -199,8 +303,8 @@ def multipart_upload(path: str, file_path: Path, content_type: str | None = None
         connection.send(closing)
         response = connection.getresponse()
         raw = response.read().decode("utf-8", errors="replace")
-    except OSError as err:
-        raise SystemExit(redact_secrets(f"Upload failed: {err}", api_key))
+    except (OSError, http.client.HTTPException):
+        raise SystemExit("Upload interrupted. Check the asset library before trying again.") from None
     finally:
         connection.close()
 
@@ -209,7 +313,7 @@ def multipart_upload(path: str, file_path: Path, content_type: str | None = None
     except json.JSONDecodeError:
         raise SystemExit(f"Upload failed (HTTP {response.status}). Check the asset library before retrying.")
     if response.status >= 400:
-        message = api_error_message(payload, response.status)
+        message = api_error_message(payload, response.status, response.headers)
         raise SystemExit(redact_secrets(f"Error {response.status}: {message}", api_key))
     return payload
 
@@ -354,8 +458,11 @@ def run_generate_image(args: argparse.Namespace) -> None:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(urls[0], headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=120) as res:
-            out.write_bytes(res.read())
+        try:
+            with urllib.request.urlopen(req, timeout=120) as res:
+                out.write_bytes(res.read())
+        except (OSError, http.client.HTTPException):
+            raise SystemExit("Image generated. Download failed. Recover the image from your assets.") from None
         print(f"Saved image to {args.out}")
         for url in urls[1:]:
             print(url)
@@ -373,10 +480,15 @@ def download_video(job_id: str, out_path: str) -> None:
         headers={"User-Agent": USER_AGENT},
     )
     req.add_unredirected_header("Authorization", f"Bearer {api_key}")
-    with urllib.request.urlopen(req, timeout=120) as res:
-        out = Path(out_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(res.read())
+    try:
+        with urllib.request.urlopen(req, timeout=120) as res:
+            out = Path(out_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(res.read())
+    except urllib.error.HTTPError as err:
+        raise http_failure(err, api_key) from None
+    except (OSError, http.client.HTTPException):
+        raise SystemExit("Video download interrupted. Recover the video using the existing job ID.") from None
 
 
 def run_generate_video(args: argparse.Namespace) -> None:

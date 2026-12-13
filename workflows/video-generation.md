@@ -26,7 +26,7 @@
      --out clip.mp4
    ```
 6. Wait for terminal status and report the job id plus output URL or error.
-7. If the task failed, report the error and suggest retry or model change.
+7. For a failed request, follow the [error guide](../references/callirra-api-reference.md#request-errors). Check existing tasks before considering another submission. Never automatically repeat a paid request.
 
 Use the operation key and parameters from `GET /v1/models`. Image and video generation have matching quote endpoints at `/v1/images/quote` and `/v1/videos/quote`. Keep the body identical between quote and generation. For catalog image, video and super-resolution operations, the total includes all billable inputs and outputs. Callirra rounds the total once per job to the nearest whole credit, with a minimum of 1 credit. MiniMax H3 offers `t2v`, `f2v`, `r2v` and `v2v`. The `video-super-resolution` tool takes operation `vsr`, one uploaded video in `parameters.input_video` and no prompt.
 
