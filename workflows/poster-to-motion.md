@@ -9,10 +9,10 @@ python3 scripts/callirra_api.py models --model nano-banana-3 --operation t2i
 python3 scripts/callirra_api.py images quote --input examples/nano-poster.json
 ```
 
-The [example](../examples/nano-poster.json) is a 2:3 poster. For a horizontal film, change `aspect_ratio` to `16:9` and quote again. To compare 1K and 4K, change only `resolution`. Use the exact file the user approved.
+The [example](../examples/nano-poster.json) is a 2:3 poster. For a horizontal film, change `aspect_ratio` to `16:9` and quote again. To compare 1K and 4K, change only `resolution`. Use the exact file the user approved. With a free image quote, use the guard below. If it fails, quote again before agreeing to spend credits. Omit the guard only for an approved paid draft.
 
 ```sh
-python3 scripts/callirra_api.py generate-image --input examples/nano-poster.json --request-id ferry_frame_001 --out poster.png
+python3 scripts/callirra_api.py generate-image --input examples/nano-poster.json --expected-free-image --request-id ferry_frame_001 --out poster.png
 ```
 
 Use a fresh request ID for each new design. Check the title letter by letter. For an edit, select `i2i` and supply the owned reference URL in `parameters.image_urls`. Give one change and preserve the ferry silhouette and paper grain. Quote the edit separately.

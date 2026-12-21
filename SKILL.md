@@ -1,6 +1,6 @@
 ---
 name: callirra-media-generator-skill
-description: Use Callirra to create or edit images with Nano Banana 3, generate or edit videos with Seedance 2.x and other models, run media tools, polish media prompts, manage private assets and collections, and build or run Constellation workflows from an API key. Includes a Python helper and offline prompt recipes.
+description: Use Callirra to quote and create images or videos with Nano Banana 3, Seedance 2.x, Kling 4.5 Preview, PixVerse V7, MAGI-2 and other models. Manage private assets and collections, run media tools and build Constellation workflows. Includes a Python helper and offline prompt recipes.
 ---
 
 # Callirra Creative Platform Skill
@@ -20,7 +20,7 @@ python3 scripts/callirra_api.py capabilities
 | A poster and a short film from one brief | [workflows/poster-to-motion.md](workflows/poster-to-motion.md) |
 | Image generation, references and timeout recovery | [workflows/image-generation.md](workflows/image-generation.md) |
 | Video creation, polling and downloads | [workflows/video-generation.md](workflows/video-generation.md) |
-| Media prompt polishing | [workflows/prompt-polish.md](workflows/prompt-polish.md) |
+| A web article or campaign with a consistent visual style | [workflows/ai-seo-visual-pipeline.md](workflows/ai-seo-visual-pipeline.md) |
 | Assets, collections, Constellation and tools | [workflows/constellation.md](workflows/constellation.md) |
 | Request fields, credit units and recovery | [references/callirra-api-reference.md](references/callirra-api-reference.md) |
 | Prompt starting points | [workflows/curated-prompts.md](workflows/curated-prompts.md) |
@@ -29,11 +29,13 @@ python3 scripts/callirra_api.py capabilities
 
 Use `capabilities` to check the available endpoints. Run `models --json` for the account's current `GET /v1/models` response. Select an `id` and an operation `key`, check `params`, `inputBounds` and `limits`, then quote the exact request with `images quote` or `videos quote`. Use the quote's `credits` as the job price.
 
-New Constellation operations require an active paid subscription. Polish can use ordinary credits and the subscriber's daily allowance. The helper displays balances, usage and video reservations in credits.
+Seedance 2.x, Kling 4.0, Kling 4.5 Preview, Vidu Q4 Preview, PixVerse V7, MAGI-2 and new Constellation operations require an active Starter or higher subscription. Check the live model list before quoting. A credit pack adds credits without changing model access.
+
+Image quotes include `uses_daily_free_image` and `daily_free_images.remaining`. A quote does not reserve a free task. For an approved free image, add `--expected-free-image` to `generate-image` or put `"expected_free_image": true` at the top level of the request. On `409 daily_free_images_changed`, stop and quote again. Only proceed with a paid request if the user approves the cost. Videos and standalone tools use their own rates.
 
 ## Preserve the user's intent and budget
 
-Use the requested creative direction, owned references and approved spending. Quote image, video, enhancement, fixed-price polish and workflows before submitting; preserve accepted settings and expected charges. AI plans and polished prompts are editable drafts. Apply them only as needed for the requested outcome; a planning or polish request does not itself authorize an extra media generation.
+Use the requested creative direction, owned references and approved spending. Quote image, video, enhancement and workflow requests before submitting. Preserve the settings and expected charges. A Constellation plan is an editable draft. A request for a plan does not itself authorize media generation.
 
 Paid submissions are sent once. Preserve the helper's printed `requestId` or `request_id` and the returned task/run ID. After a timeout or uncertain response, query the same task or recover it by its stable ID before considering a new submission. `--wait` performs bounded GET polling; an elapsed wait leaves the original task running. `generated` with `receipt_pending` means the answer exists and billing is pending. `awaiting_payment`, `blocked` or `partial` requires the indicated action and is reported distinctly from completed work.
 

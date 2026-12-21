@@ -1,18 +1,19 @@
 # Image Generation Workflow
 
-Check the selected model and operation before preparing the image request. For prompt refinement, follow [prompt-polish.md](prompt-polish.md).
+Check the selected model and operation before preparing the image request. Use the [prompt examples](curated-prompts.md) to describe the subject, framing and lighting.
 
 1. Ask the user for the visual goal or prompt.
 2. Run `python3 scripts/callirra_api.py creative` to load curated style and resource knowledge.
 3. Start with [a Nano Banana 3 brief](https://github.com/callirra/nano-banana-3-prompt-atlas) or a prompt in [Image Prompts Studio](https://callirra.com/image-prompts-studio).
 4. Run `python3 scripts/callirra_api.py models` and choose a suitable image model.
 5. If a reference image is needed, run `python3 scripts/callirra_api.py upload --file ./frame.png`.
-6. Quote the full body with `images quote --input image.json`. Confirm the cost and use that same payload to generate. The equivalent flag form for a fresh text prompt is shown below.
+6. Quote the full body with `images quote --input image.json`. If `uses_daily_free_image` is true, add `--expected-free-image` when submitting the same settings. This protects the free quote when other jobs are in flight. For an approved paid job, omit the flag. The example below permits a free task only.
    ```bash
    python3 scripts/callirra_api.py generate-image \
      --model nano-banana-3 \
      --prompt "<template prompt adapted to the user idea>" \
      --operation t2i \
+     --expected-free-image \
      --request-id my-image-001 \
      --out ./output.png
    ```
@@ -22,7 +23,7 @@ For a complete image request, use `generate-image --input image.json --out outpu
 
 Preserve the image `--request-id` caller key and complete settings. After a timeout, check existing tasks, assets and usage first. Never automatically repeat a paid submission. For an authorized replay, use identical settings and the same key. If the request was accepted, the server returns `409 image_request_exists` and the durable `request_id` without generating again. A job row also supplies `job_id` and `status_url`. Read the returned `status_url` using an authenticated GET, or `images get --id <job_id>`. Otherwise write `{"request_id":"<durable_request_id>"}` to a filter file and run `images list --query filters.json`. Older ledger-only requests may have no job row. The caller key becomes an owner-scoped durable ID, so list filters use the returned durable ID. Reads return job status and asset count. Use `assets list/get` for completed output URLs. Changed settings require a new, separately authorized generation. See the [error guide](../references/callirra-api-reference.md#request-errors) for concurrency and rate limits.
 
-Fetch current operation settings with `models --json`. Use `images quote --input image.json` and `generate-image --input image.json` with identical settings. The quote covers the complete job, including any billable reference images. A catalog image job costs at least 1 credit and rounds once to the nearest whole credit. Supply returned upload URLs or an ordered `image_asset_ids` array for image edits.
+The quote covers the complete job, including any billable reference images. A paid image task costs at least 1 credit and rounds once to the nearest whole credit. A daily allowance task uses zero credits. A multi-image result still uses one daily task. On `409 daily_free_images_changed`, refresh the quote and obtain approval for any paid alternative. Supply returned upload URLs or an ordered `image_asset_ids` array for image edits.
 
 ### Media tools
 

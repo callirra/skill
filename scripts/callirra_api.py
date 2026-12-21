@@ -26,7 +26,7 @@ API_BASE = os.environ.get("CALLIRRA_API_BASE", "https://api.callirra.com").rstri
 KEY_PREFIX = "sk-cal-"
 CONFIG_FILE = Path.home() / ".config" / "callirra" / "api_key"
 
-USER_AGENT = os.environ.get("CALLIRRA_USER_AGENT", "callirra-skill/1.5.1 (+https://callirra.com/skill)")
+USER_AGENT = os.environ.get("CALLIRRA_USER_AGENT", "callirra-skill/1.5.2 (+https://callirra.com/skill)")
 ERRORS = json.loads((Path(__file__).resolve().parents[1] / "references" / "public-errors.json").read_text(encoding="utf-8"))
 MESSAGES = dict(ERRORS["messages"])
 for prefix in ("constellation.", "stories."):
@@ -342,10 +342,27 @@ def run_models(as_json: bool = False, offline: bool = False, model_id: str | Non
         print(f"{model['id']}\t{model['owned_by']}")
 
 
+def daily_allowance(response: dict) -> dict | None:
+    """Return only the four documented allowance fields, including a zero balance."""
+    daily = response.get("daily_free_images")
+    if not isinstance(daily, dict):
+        return None
+    counts = ("limit", "used", "remaining")
+    if any(type(daily.get(k)) is not int or daily[k] < 0 for k in counts):
+        return None
+    reset = daily.get("resets_at")
+    if not isinstance(reset, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", reset):
+        return None
+    return {key: daily[key] for key in (*counts, "resets_at")}
+
+
 def run_balance() -> None:
     balance = request("/v1/balance")
     print(f"credits: {public_credits(balance['credits'])}")
     print(f"available: {public_credits(balance['available'])}")
+    daily = daily_allowance(balance)
+    if daily is not None:
+        print(f"daily_free_images: {daily['remaining']}/{daily['limit']} remaining, resets {daily['resets_at']}")
 
 
 def run_usage(limit: int) -> None:
@@ -358,7 +375,7 @@ def run_usage(limit: int) -> None:
 
 MEDIA_FIELDS = {
     "images": frozenset("model prompt operation parameters image_asset_ids scene studio n size resolution quality "
-                        "aspect_ratio image_input reference_images google_search output_format".split()),
+                        "aspect_ratio image_input reference_images google_search output_format expected_free_image".split()),
     "videos": frozenset("model prompt operation parameters mode resolution duration duration_seconds aspect_ratio "
                         "generate_audio frame_images input_references input_images input_videos audio_input seed "
                         "seedance_mode kling_mode camera_fixed kling_orientation background_source output_format "
@@ -379,7 +396,10 @@ def check_media_fields(namespace: str, body: dict) -> None:
         raise SystemExit("Unsupported generation fields: " + ", ".join(sorted(unsupported)))
     if namespace == "images" and body.get("output_format", "png") not in ("png", "jpeg", "webp"):
         raise SystemExit("Choose png, jpeg or webp for image output.")
-    media_parameters(body)
+    if "expected_free_image" in media_parameters(body):
+        raise SystemExit("Set expected_free_image at the top level of an image request.")
+    if "expected_free_image" in body and type(body["expected_free_image"]) is not bool:
+        raise SystemExit("expected_free_image must be a JSON boolean.")
 
 
 def set_media_option(body: dict, field: str, value: object, *parameter_keys: str) -> None:
@@ -403,6 +423,8 @@ def set_media_option(body: dict, field: str, value: object, *parameter_keys: str
 
 def run_generate_image(args: argparse.Namespace) -> None:
     body = read_json_file(getattr(args, "input", None))
+    if getattr(args, "expected_free_image", False):
+        body["expected_free_image"] = True
     if getattr(args, "operation", None):
         body["operation"] = args.operation
     if args.model is not None:
@@ -596,11 +618,6 @@ def run_upload(args: argparse.Namespace) -> None:
 OPERATIONS = {
     "videos": {"quote": ("POST", "/quote"), "list": ("GET", "")},
     "images": {"quote": ("POST", "/quote"), "list": ("GET", "/jobs"), "get": ("GET", "/jobs/{id}")},
-    "polish": {
-        "catalog": ("GET", "/catalog"), "quote": ("POST", "/price"), "create": ("POST", ""),
-        "allowance": ("GET", "/allowance"), "pending": ("GET", "/pending-billing"),
-        "run": ("GET", "/runs/{id}"), "cancel": ("POST", "/runs/{id}/cancel"),
-    },
     "assets": {
         "list": ("GET", ""), "get": ("GET", "/{id}"), "create": ("POST", ""),
         "update": ("PATCH", "/{id}"), "organize": ("POST", "/organize"),
@@ -620,10 +637,9 @@ OPERATIONS = {
         "plan-status": ("GET", "/plans/{id}"), "tools": ("POST", "/tools"),
     },
 }
-PREFIXES = {"videos": "/v1/videos", "images": "/v1/images", "polish": "/v1/polish", "assets": "/v1/assets",
+PREFIXES = {"videos": "/v1/videos", "images": "/v1/images", "assets": "/v1/assets",
             "collections": "/v1/asset-collections", "workflow": "/v1/constellation"}
-REQUEST_IDS = {("polish", "create"): "requestId",
-               ("workflow", "create"): "requestId",
+REQUEST_IDS = {("workflow", "create"): "requestId",
                ("workflow", "run"): "requestId", ("workflow", "plan"): "requestId",
                ("workflow", "tools"): "requestId"}
 
@@ -724,10 +740,7 @@ def wait_for_result(path: str, envelope: str | None, *, timeout_seconds: float =
 
 
 def wait_target(namespace: str, action: str, response: dict) -> tuple[str, str | None]:
-    if namespace == "polish" and action in {"create", "run", "cancel"}:
-        identifier = response.get("run", {}).get("id")
-        envelope, prefix = "run", "/v1/polish/runs/"
-    elif namespace == "workflow" and action in {"run", "status", "cancel", "tools"}:
+    if namespace == "workflow" and action in {"run", "status", "cancel", "tools"}:
         identifier = response.get("run", {}).get("id")
         envelope, prefix = "run", "/v1/constellation/runs/"
     elif namespace == "workflow" and action in {"plan", "plan-status"}:
@@ -751,7 +764,6 @@ def run_operation(args: argparse.Namespace) -> None:
         if value is not None:
             filters[field] = value
     if args.wait and (namespace, args.action) not in {
-        ("polish", "create"), ("polish", "run"), ("polish", "cancel"),
         ("workflow", "run"), ("workflow", "status"), ("workflow", "cancel"),
         ("workflow", "tools"), ("workflow", "plan"), ("workflow", "plan-status"),
     }:
@@ -766,7 +778,14 @@ def run_operation(args: argparse.Namespace) -> None:
         limit = int(filters.get("take", filters.get("limit", 20)))
         response["data"] = [public_job(j) for j in response["data"][:limit]]
     if namespace in MEDIA_FIELDS and args.action == "quote":
-        response = {k: response[k] for k in ("model", "operation", "credits") if k in response}
+        quote = {k: response[k] for k in ("model", "operation", "credits") if k in response}
+        if namespace == "images":
+            if isinstance(response.get("uses_daily_free_image"), bool):
+                quote["uses_daily_free_image"] = response["uses_daily_free_image"]
+            daily = daily_allowance(response)
+            if daily is not None:
+                quote["daily_free_images"] = daily
+        response = quote
     if args.wait:
         target, envelope = wait_target(namespace, args.action, response)
         response = wait_for_result(target, envelope, timeout_seconds=args.timeout_seconds,
@@ -887,6 +906,8 @@ def main() -> None:
     p.set_defaults(func=lambda a: run_usage(a.limit))
 
     p = sub.add_parser("generate-image")
+    p.add_argument("--expected-free-image", action="store_true",
+                   help="Submit only if a daily image task is available. Otherwise stop before spending credits.")
     p.add_argument("--operation", help="Operation key from the model catalog")
     p.add_argument("--request-id", help="Stable image idempotency key; inspect images list/get after a timeout")
     p.add_argument("--input", help="Complete native request JSON; flags override supplied fields")

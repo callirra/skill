@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2
+
+- Add Kling 4.5 Preview, PixVerse V7 and MAGI-2 to the offline catalog. Refresh MiniMax H3 and Lumen 2.3 Fast settings and the Seedance cost examples.
+- Show daily image allowance details in image quotes and balances. Use `generate-image --expected-free-image` to prevent spending credits when the last free task has been used.
+- Explain how to recover from `daily_free_images_changed` and remove the retired prompt polishing commands.
+
 ## 1.5.1
 
 - Explain generation concurrency, request rate limits and temporary check failures separately. Preserve safe recovery fields and optional counts without repeating submissions.

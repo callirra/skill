@@ -153,13 +153,59 @@ class OperationTests(unittest.TestCase):
             api.run_generate_video(argparse.Namespace(**fields))
         self.assertEqual(send.call_args.args, ("/v1/videos", "POST", settings))
 
-    def test_polish_recovery_and_removed_namespaces(self):
-        method, path, body = api.build_operation("polish", "create", body={"requestId":"polish_001"})
-        self.assertEqual((method, path, body["requestId"]), ("POST", "/v1/polish", "polish_001"))
-        self.assertEqual(api.wait_target("polish", "create", {"run":{"id":"r/1"}}), ("/v1/polish/runs/r%2F1", "run"))
-        for namespace in ["chat", "assistant", "legacy-chat", "audio"]:
+    def test_workflow_recovery_and_removed_namespaces(self):
+        method, path, body = api.build_operation("workflow", "run", identifier="p1", body={"requestId":"workflow_001"})
+        self.assertEqual((method, path, body["requestId"]), ("POST", "/v1/constellation/projects/p1/runs", "workflow_001"))
+        self.assertEqual(api.wait_target("workflow", "run", {"run":{"id":"r/1"}}), ("/v1/constellation/runs/r%2F1", "run"))
+        for namespace in ["polish", "chat", "assistant", "legacy-chat", "audio"]:
+            self.assertNotIn(namespace, api.OPERATIONS)
             with self.assertRaises(SystemExit):
                 api.build_operation(namespace, "send", identifier="session", body={})
+
+    def test_free_image_guard_reaches_the_server_only_at_top_level(self):
+        body = {"model": "nano-banana-3", "prompt": "A porcelain cat"}
+        self.assertEqual(self.submitted_media("image", dict(body), "--expected-free-image"),
+                         {**body, "expected_free_image": True})
+        for expected in (True, False):
+            payload = {**body, "expected_free_image": expected}
+            self.assertEqual(self.submitted_media("image", dict(payload)), payload)
+            self.assertEqual(api.build_operation("images", "quote", body=payload)[2], payload)
+        self.assertNotIn("expected_free_image", self.submitted_media("image", dict(body)))
+        for value in (None, 1, "false", {}):
+            with self.assertRaisesRegex(SystemExit, "JSON boolean"):
+                self.submitted_media("image", {**body, "expected_free_image": value})
+        with self.assertRaisesRegex(SystemExit, "top level"):
+            self.submitted_media("image", {**body, "parameters": {"expected_free_image": True}})
+        with self.assertRaisesRegex(SystemExit, "Unsupported"):
+            self.submitted_media("video", {"model": "seedance-2.5", "expected_free_image": True})
+
+    def test_daily_image_quote_and_balance_preserve_public_fields_only(self):
+        for free, remaining in [(True, 1), (False, 0)]:
+            daily = {"limit": 15, "used": 15 - remaining, "remaining": remaining, "resets_at": "2026-12-23T00:00:00.000Z"}
+            payload = {"model": "nano-banana-3", "operation": "t2i", "credits": 0 if free else 1,
+                       "uses_daily_free_image": free, "daily_free_images": daily}
+            result = {**payload, "internal": "private", "daily_free_images": {**daily, "debug": "private"}}
+            with patch.object(api.sys, "argv", ["helper", "images", "quote"]), \
+                 patch.object(api, "request", return_value=result), redirect_stdout(io.StringIO()) as out:
+                api.main()
+            self.assertEqual(json.loads(out.getvalue()), payload)
+            with patch.object(api, "request", return_value={**result, "available": "100", "credits": "100"}), \
+                 redirect_stdout(io.StringIO()) as out:
+                api.run_balance()
+            self.assertIn(f"{remaining}/15 remaining", out.getvalue())
+            self.assertNotIn("private", out.getvalue())
+
+    def test_lost_daily_slot_is_reported_without_paid_retry(self):
+        problem = {"error": {"code": "daily_free_images_changed", "message": "private details"}}
+        error = urllib.error.HTTPError(api.API_BASE, 409, "Conflict", {}, io.BytesIO(json.dumps(problem).encode()))
+        with patch.object(api, "load_key", return_value="sk-cal-fixture"), \
+             patch.object(api.urllib.request, "urlopen", side_effect=error) as send, \
+             self.assertRaises(SystemExit) as stopped:
+            api.request("/v1/images/generations", "POST", {"expected_free_image": True})
+        self.assertEqual(send.call_count, 1)
+        self.assertIn("[daily_free_images_changed]", str(stopped.exception))
+        self.assertIn("Refresh the quote", str(stopped.exception))
+        self.assertNotIn("private", str(stopped.exception))
 
     def test_retired_generation_controls_do_not_reach_paid_operations(self):
         self.assertNotIn("audio", api.OPERATIONS)
@@ -178,7 +224,7 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             api.build_operation("assistant", "chat", body={})
         with self.assertRaises(SystemExit):
-            api.build_operation("polish", "create", body={"requestId": "original_001"}, request_id="different_001")
+            api.build_operation("workflow", "create", body={"requestId": "original_001"}, request_id="different_001")
         with self.assertRaises(SystemExit):
             api.build_operation("workflow", "unknown")
 
@@ -196,7 +242,7 @@ class OperationTests(unittest.TestCase):
         for status in ("receipt_pending", "awaiting_payment"):
             state = {"run": {"id": "run1", "status": "generated", "billingStatus": status}}
             with patch.object(api, "request", return_value=state) as get:
-                self.assertEqual(api.wait_for_result("/v1/polish/runs/run1", "run"), state)
+                self.assertEqual(api.wait_for_result("/v1/constellation/runs/run1", "run"), state)
                 self.assertEqual(get.call_count, 1)
 
     def test_offline_models_and_every_operation_survive_quote_and_submission(self):
@@ -223,6 +269,30 @@ class OperationTests(unittest.TestCase):
         with patch.object(api, "request", side_effect=AssertionError()), redirect_stdout(io.StringIO()) as out:
             api.run_models(offline=True, model_id="nano-banana-3", operation="i2i")
         self.assertEqual(json.loads(out.getvalue())["inputBounds"]["maxImages"], 7)
+
+    def test_video_examples_match_offline_contracts_without_contacting_api(self):
+        models = api._load(api.RECIPES_PATH.with_name("models.json"))["data"]
+        catalog = {m["id"]: m for m in models}
+        filenames = {
+            "kling-cable-car": "kling-4.5-preview",
+            "pixverse-cable-car": "pixverse-v7",
+            "magi-cable-car": "magi-2",
+            "seedance-ferry": "seedance-2.5",
+        }
+        for filename, model_id in filenames.items():
+            with self.subTest(filename=filename):
+                body = api._load(HELPER.parents[1] / "examples" / (filename + ".json"))
+                self.assertEqual(body["model"], model_id)
+                self.assertEqual(body["operation"], "t2v")
+                op = next(o for o in catalog[model_id]["operations"] if o["key"] == "t2v")
+                for key, value in body["parameters"].items():
+                    spec = op["params"][key]
+                    if spec["type"] == "boolean":
+                        self.assertIsInstance(value, bool)
+                    else:
+                        self.assertIn(value, spec["values"])
+                self.assertEqual(api.build_operation("videos", "quote", body=body)[2], body)
+                self.assertEqual(self.submitted_media("video", body), body)
 
     def test_existing_video_is_not_resubmitted(self):
         state = {"job": {"id":"v", "status":"submission_unknown"}}
@@ -255,7 +325,7 @@ class OperationTests(unittest.TestCase):
              patch.object(api.time, "sleep", side_effect=pause), \
              patch.object(api, "request", return_value={"job": {"status": "running"}}) as get:
             with self.assertRaisesRegex(SystemExit, "Existing task remains available"):
-                api.wait_for_result("/v1/polish/runs/job1", "run", timeout_seconds=1, interval_seconds=3)
+                api.wait_for_result("/v1/constellation/runs/job1", "run", timeout_seconds=1, interval_seconds=3)
         self.assertEqual(get.call_count, 1)
         self.assertEqual(get.call_args.kwargs["timeout"], 1)
 
@@ -263,14 +333,14 @@ class OperationTests(unittest.TestCase):
         with patch.object(api, "request") as get:
             for timeout in (0, -1, float("nan"), 3601):
                 with self.assertRaises(SystemExit):
-                    api.wait_for_result("/v1/polish/runs/a", "run", timeout_seconds=timeout)
+                    api.wait_for_result("/v1/constellation/runs/a", "run", timeout_seconds=timeout)
             with self.assertRaises(SystemExit):
-                api.wait_for_result("/v1/polish/runs/a", "run", interval_seconds=0)
+                api.wait_for_result("/v1/constellation/runs/a", "run", interval_seconds=0)
         get.assert_not_called()
 
     def test_invalid_wait_is_rejected_before_paid_submission(self):
-        args = argparse.Namespace(command="polish", action="create", input=None, query=None,
-                                  take=None, cursor=None, before=None, id=None, request_id="polish_request_001",
+        args = argparse.Namespace(command="workflow", action="run", input=None, query=None,
+                                  take=None, cursor=None, before=None, id="project", request_id="workflow_request_001",
                                   wait=True, timeout_seconds=0, interval_seconds=3)
         with patch.object(api, "request") as send:
             with self.assertRaises(SystemExit):
@@ -282,7 +352,7 @@ class OperationTests(unittest.TestCase):
         with patch.object(api, "load_key", return_value=secret), \
              patch.object(api.urllib.request, "urlopen", side_effect=urllib.error.URLError(secret)) as send:
             with self.assertRaises(SystemExit) as error:
-                api.request("/v1/polish", "POST", {"requestId": "polish_request_001"})
+                api.request("/v1/constellation/tools", "POST", {"requestId": "workflow_request_001"})
         self.assertEqual(send.call_count, 1)
         self.assertEqual(send.call_args.args[0].get_method(), "POST")
         self.assertNotIn(secret, str(error.exception))
@@ -379,7 +449,7 @@ class OperationTests(unittest.TestCase):
         with patch.object(api, "load_key", return_value=secret), \
              patch.object(api.urllib.request, "urlopen", side_effect=error) as send:
             with self.assertRaises(SystemExit) as caught:
-                api.request("/v1/polish", "POST", {})
+                api.request("/v1/images/generations", "POST", {})
         self.assertEqual(send.call_count, 1)
         self.assertNotIn(secret, str(caught.exception))
 

@@ -1,0 +1,10 @@
+{
+  "model": "kling-4.5-preview",
+  "operation": "t2v",
+  "prompt": "A red cable car crosses a snow-covered valley from left to right. A steel tower briefly hides the car in the middle of the shot. It emerges at the same speed, still red, with the same three lit windows. Locked wide camera at dusk.",
+  "parameters": {
+    "resolution": "1080p",
+    "aspect_ratio": "16:9",
+    "duration": 5
+  }
+}

@@ -10,11 +10,22 @@ Set `CALLIRRA_API_KEY`, or run `setup-api-key` to save a key in `~/.config/calli
 | --- | --- | --- |
 | `/v1/balance` fields `credits` and `available`, `/v1/usage` field `cost_credits`, video `credits_reserved` | Hundredths of a credit, e.g. `"5400"` is 54 credits | The helper already displays credits |
 | Image result `credits_consumed` and optional job field `creditsConsumed` | Credits | Use the returned number directly |
-| `/v1/polish/*`, `/v1/constellation/*` | Public/display credits; fractional values are meaningful | JSON remains unchanged |
+| `/v1/constellation/*` | Public credits, including fractional values | JSON remains unchanged |
 | `/v1/images/quote`, `/v1/videos/quote` | Public `credits` for one job | Use the quoted total directly |
 | Offline recipe snapshots | Historical public credits | Starting reference; refresh the quote |
 
-Use `available` to check your generation balance. Active subscriptions unlock Constellation. Prompt polishing has a separate daily allowance.
+Use `available` to check your generation balance. Active subscriptions unlock Constellation and share a daily image task allowance across the website, API and workflows. A task producing multiple images uses one slot. Tools and videos are excluded. Failed tasks return their slots, and the count resets at 00:00 UTC.
+
+### Free image requests
+
+The `balance` command shows remaining and total daily tasks plus the reset time. An image quote also includes `daily_free_images` with `limit`, `used`, `remaining` and `resets_at`. A free quote has `credits: 0` and `uses_daily_free_image: true`. The quote does not reserve a free task.
+
+```bash
+python3 scripts/callirra_api.py images quote --input examples/nano-poster.json
+python3 scripts/callirra_api.py generate-image --input examples/nano-poster.json --expected-free-image --request-id poster_free_001 --json
+```
+
+The second command submits one task. The flag adds `"expected_free_image": true` to the top level of the body. You can also put that boolean directly in the JSON file. If the slot is unavailable, the request stops with `409 daily_free_images_changed`. Refresh the quote before proceeding. Omitting the guard permits a paid job when the free allowance is exhausted.
 
 ## Choose a model and operation
 
@@ -34,7 +45,7 @@ python3 scripts/callirra_api.py <namespace> <action> \
 
 Only actions requiring a resource take `--id`. Write exact endpoint fields in a UTF-8 JSON **object** file. GET filters use `--query`, or `--take`, `--cursor`, `--before`. Mutating actions receive only the input object. Task actions may use `--wait --timeout-seconds 900 --interval-seconds 3`. The helper returns raw modern JSON, preserving field names and credit units.
 
-Paid actions accept a stable request ID from the input file or `--request-id`. If absent, the helper creates one and prints it to stderr **before** sending. Preserve it for recovery. The helper never retries a POST automatically. HTTP/transport errors redact API keys. Failed waits exit 1. Uncertain submission, pending settlement, blocked or partial work exit 2. Completed waits exit 0.
+For workflow creation, runs, plans and direct tools, supply a stable `requestId` in the input file or use `--request-id`. If absent, the helper creates one and prints it to stderr before sending. Image submissions take an optional `--request-id` as a separate HTTP header. For video submissions, save the returned job ID. The helper never retries a POST automatically. HTTP and transport errors redact API keys. Failed waits exit 1. A wait that returns an uncertain, blocked, pending or partial result exits 2. Completed waits exit 0.
 
 ## Resume and reuse media
 
@@ -44,7 +55,7 @@ Paid actions accept a stable request ID from the input file or `--request-id`. I
 - `storyboard JOB_1 JOB_2` combines 2–6 distinct completed video jobs from your account. Inspect the resulting MP4 for sequence and completeness. For exact ordering, use a Constellation video-join graph.
 - `upload --file poster.png --model nano-banana-3` checks the intended model's image limits. `refresh-references ID_1 ID_2` takes up to 50 storage IDs from uploads. Use their returned URLs for URL fields and asset IDs for asset fields.
 - `--no-generate-audio`, `--no-camera-fixed` and `--no-return-last-frame` override corresponding top-level controls. Use only controls supported by the selected operation. Avoid mixing top-level overrides with a conflicting `parameters` object.
-- `generated` with `receipt_pending` or `awaiting_payment` reports pending settlement. Use `polish pending` or `polish run --id RUN_ID` to follow up without resubmission.
+- Use `workflow status --id RUN_ID` or `workflow plan-status --id PLAN_ID` to check a pending result without resubmitting.
 
 ## Request errors
 
@@ -56,6 +67,7 @@ The helper prints the HTTP status, a local message and public `error.code` when 
 | `prompt_rejected`, `content_policy` | Review the prompt or references before another attempt. |
 | `invalid_api_key`, `model_gated`, `model_not_found` | Check the key, access and current model list. |
 | `insufficient_quota` | Compare `balance` with a fresh quote. |
+| `daily_free_images_changed` | Refresh the image quote and confirm any credit charge before trying again. |
 | `concurrency_limit` | Wait for running jobs to finish before submitting again. `Retry-After` may be absent. |
 | `rate_limit_exceeded` | Slow down requests. Honor `retry_after` when provided. |
 | `media_capacity_exceeded` | Generation is temporarily busy. Check again later. |
@@ -64,16 +76,6 @@ The helper prints the HTTP status, a local message and public `error.code` when 
 | `upstream_error`, `assistant.unavailable`, `internal_error` | Check for an existing task before trying again. |
 
 For `429 concurrency_limit`, optional integers `active` and `limit` show occupied generation slots and your account limit. A batch can include `required` for the number of slots it needs. If `required` exceeds `limit`, reduce the number of shots. Otherwise wait until enough jobs finish.
-
-## Media prompt polish
-
-Fetch `GET /v1/polish/catalog` to choose a model and `GET /v1/polish/allowance` for the available allowance. The quote uses `POST /v1/polish/price`. Submit `POST /v1/polish` with the same media context and a stable requestId. Read `GET /v1/polish/runs/{id}` for the editable prompt.
-
-```bash
-python3 scripts/callirra_api.py polish catalog
-python3 scripts/callirra_api.py polish quote --input draft.json
-python3 scripts/callirra_api.py polish create --input request.json --request-id polish_example_001 --wait
-```
 
 ## Image request recovery
 
