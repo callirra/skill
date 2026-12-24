@@ -1,5 +1,9 @@
 # Image Generation Workflow
 
+For Flare (`gpt-image-2-6`) and Sunburst (`gpt-image-2-6-sunburst`), quote and submit `i2i` with one to sixteen ordered references in `parameters.image_urls` or `image_asset_ids`. Send only one list. Describe the role of each reference without changing the order.
+
+Read the selected version's character limit from `params.version.maxPromptByValue`. Midjourney 8.1 and 8.2 allow 1,024 characters. If the prompt exceeds the limit, ask the user for an approved revision. One Midjourney request returns four images. Use `--json` to keep every entry in `data`. `--out` selects the first image.
+
 Check the selected model and operation before preparing the image request. Use the [prompt examples](curated-prompts.md) to describe the subject, framing and lighting.
 
 1. Ask the user for the visual goal or prompt.

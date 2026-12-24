@@ -1,5 +1,7 @@
 # Video Generation Workflow
 
+Count prompt characters as Unicode code points. Check the operation's limit again after expanding asset mentions. Use `f2v` for ordered start/end frames and `r2v` for visual references when listed. Seedance 2.5 derives its frame canvas from the images, so omit `parameters.aspect_ratio` for its `f2v` operation.
+
 1. Confirm the video concept, duration and aspect ratio.
 2. Run `python3 scripts/callirra_api.py creative` to load cinematic vocabulary and style knowledge.
 3. Start from a recipe instead of an empty prompt box:
@@ -12,7 +14,7 @@
    Adapt the prompt to the user's idea; keep the recipe's `config` (model, duration, aspect, resolution) as
    the starting settings. Check the live model options and credit cost before submitting.
 4. Choose a video model and operation from `python3 scripts/callirra_api.py models --json`.
-   Seedance 2.x, Kling 4.0, Kling 4.5 Preview, PixVerse V7, Vidu Q4 Preview and MAGI-2 require an active Starter or higher subscription. Check your live catalog and [current rates](https://callirra.com/credit-costs).
+   All active image and video models accept free credits. Free accounts receive up to 18 credits on signup day and 15 per day after that. Unused free credits expire at 00:00 UTC each day. Review the quote for your selected settings. Check your live catalog and [current rates](https://callirra.com/credit-costs).
    The Seedance IDs are `seedance-2`, `seedance-2-fast`, `seedance-2-mini`, `seedance-2.5` and `seedance-2.5-flash`. [Developer guide](https://callirra.com/docs/developer-api)
    Use reference material you have the right to use. Prompts and reference inputs are subject to the site's acceptable use policy.
 5. Prepare the job as shown in [the example](../examples/seedance-ferry.json), quote it with `videos quote --input examples/seedance-ferry.json` and submit the same file after checking its cost. For a different shot, quote its exact settings first. A flag-based submission looks like this.

@@ -26,7 +26,7 @@ API_BASE = os.environ.get("CALLIRRA_API_BASE", "https://api.callirra.com").rstri
 KEY_PREFIX = "sk-cal-"
 CONFIG_FILE = Path.home() / ".config" / "callirra" / "api_key"
 
-USER_AGENT = os.environ.get("CALLIRRA_USER_AGENT", "callirra-skill/1.5.2 (+https://callirra.com/skill)")
+USER_AGENT = os.environ.get("CALLIRRA_USER_AGENT", "callirra-skill/1.5.5 (+https://callirra.com/skill)")
 ERRORS = json.loads((Path(__file__).resolve().parents[1] / "references" / "public-errors.json").read_text(encoding="utf-8"))
 MESSAGES = dict(ERRORS["messages"])
 for prefix in ("constellation.", "stories."):

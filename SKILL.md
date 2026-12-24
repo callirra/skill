@@ -14,6 +14,8 @@ python3 scripts/callirra_api.py capabilities
 
 ## Choose the relevant workflow
 
+Inspect the selected operation in the live catalog. Check `params.version.maxPromptByValue` before using the general `maxPrompt` bound. Midjourney versions 8.1 and 8.2 allow 1,024 characters. Keep all four results from one request. For GPT Image 2.6 edits, keep 1–16 images in order in a single `i2i` request.
+
 | Task | Read |
 | --- | --- |
 | Offline model IDs and modes | [references/models.md](references/models.md) |
@@ -29,7 +31,7 @@ python3 scripts/callirra_api.py capabilities
 
 Use `capabilities` to check the available endpoints. Run `models --json` for the account's current `GET /v1/models` response. Select an `id` and an operation `key`, check `params`, `inputBounds` and `limits`, then quote the exact request with `images quote` or `videos quote`. Use the quote's `credits` as the job price.
 
-Seedance 2.x, Kling 4.0, Kling 4.5 Preview, Vidu Q4 Preview, PixVerse V7, MAGI-2 and new Constellation operations require an active Starter or higher subscription. Check the live model list before quoting. A credit pack adds credits without changing model access.
+All active image and video models accept free credits. Free accounts receive up to 18 credits on signup day and 15 per day after that. Unused free credits expire at 00:00 UTC each day. Review the quote for your selected settings. The separate Constellation API requires an active Starter or higher subscription.
 
 Image quotes include `uses_daily_free_image` and `daily_free_images.remaining`. A quote does not reserve a free task. For an approved free image, add `--expected-free-image` to `generate-image` or put `"expected_free_image": true` at the top level of the request. On `409 daily_free_images_changed`, stop and quote again. Only proceed with a paid request if the user approves the cost. Videos and standalone tools use their own rates.
 

@@ -23,7 +23,7 @@ Try the same [cable car motion test](workflows/video-generation.md) with three m
 | [MAGI-2](examples/magi-cable-car.json) | 1080p | 4 | 20 | $0.175 |
 | [Seedance 2.5](examples/seedance-ferry.json) | 720p | 10.8 | 54 | $0.472 |
 
-These examples use the December 22, 2026 catalog. Callirra rounds the entire task once. The last column estimates each job's share of a fully used [Max monthly plan](https://callirra.com/pricing) at its regular $69.90 for 8,000 credits. Seedance 2.x, Kling 4.0, Kling 4.5 Preview, Vidu Q4 Preview, PixVerse V7 and MAGI-2 require an active Starter or higher subscription. [Check current rates](https://callirra.com/credit-costs).
+These examples use the December 22, 2026 catalog. Callirra rounds the entire task once. The last column estimates each job's share of a fully used [Max monthly plan](https://callirra.com/pricing) at its regular $69.90 for 8,000 credits. All active image and video models accept free credits. Free accounts receive up to 18 credits on signup day and 15 per day after that. Unused free credits expire at 00:00 UTC each day. Review the quote for your selected settings. [Check current rates](https://callirra.com/credit-costs).
 
 ## Install and configure
 

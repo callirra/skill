@@ -23,7 +23,7 @@
 | [MAGI-2](examples/magi-cable-car.json) | 1080p | 4 | 20 | $0.175 |
 | [Seedance 2.5](examples/seedance-ferry.json) | 720p | 10.8 | 54 | $0.472 |
 
-示例使用 2026 年 12 月 22 日的目录，整单合计后四舍五入。美元金额按 [Max 常规月付](https://callirra.com/zh/pricing) $69.90、8,000 积分全部用完估算。Seedance 2.x、Kling 4.0、Kling 4.5 Preview、Vidu Q4 Preview、PixVerse V7 和 MAGI-2 需要有效的 Starter 或更高档订阅。[查看当前费率](https://callirra.com/zh/credit-costs)。
+示例使用 2026 年 12 月 22 日的目录，整单合计后四舍五入。美元金额按 [Max 常规月付](https://callirra.com/zh/pricing) $69.90、8,000 积分全部用完估算。所有在用的图片和视频模型都可以使用免费积分。免费账号注册首日最高可得 18 积分，从第二天起每天 15 积分。免费积分每天 UTC 00:00 重置，不累积。提交前先查看所选参数的报价。[查看当前费率](https://callirra.com/zh/credit-costs)。
 
 ## 安装与配置
 

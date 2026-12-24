@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.5
+
+- Clarify the daily free credit allowance, signup day limit and UTC reset in both READMEs and the video workflow.
+
+## 1.5.4
+
+- Include version-specific prompt limits and fixed output counts in the offline model index. Document single and multiple reference edits for GPT Image 2.6.
+
+## 1.5.3
+
+- Use any active image or video model with sufficient credits, including weekly free credits. Distinguish model access from paid Constellation API access.
+
 ## 1.5.2
 
 - Add Kling 4.5 Preview, PixVerse V7 and MAGI-2 to the offline catalog. Refresh MiniMax H3 and Lumen 2.3 Fast settings and the Seedance cost examples.
